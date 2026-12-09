@@ -1,0 +1,2 @@
+# Standard-library Python (>=3.11) only at runtime.
+# Development tools (pytest, ruff) are declared in pyproject.toml under [project.optional-dependencies].
