@@ -293,3 +293,72 @@ def test_parse_upstream_and_cli_validation() -> None:
 
     assert main(["--upstream", "localhost"]) == 2
     assert main(["--upstream", "127.0.0.1:9000", "--rate", "-1"]) == 2
+    assert main(["--upstream", "127.0.0.1:9000", "--max-body-bytes", "0"]) == 2
+
+
+def test_proxy_rejects_oversized_body_with_413() -> None:
+    async def run() -> None:
+        clock = FakeClock()
+        limiter = RateLimiterRegistry(refill_rate=5.0, capacity=5, clock=clock)
+
+        async with RateLimitingProxyServer(
+            "127.0.0.1",
+            _unused_local_port(),
+            port=0,
+            idle_ttl=0,
+            max_body_bytes=16,
+            limiter=limiter,
+        ) as proxy:
+            payload = (
+                b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n"
+            )
+            status, _, body = await _send_raw_http(proxy.listen_port, payload)
+            assert status == 413
+            parsed = json.loads(body)
+            assert parsed["error"] == "request_body_too_large"
+            assert parsed["max_body_bytes"] == 16
+            assert limiter.active_clients == 0
+
+    asyncio.run(run())
+
+
+def test_proxy_exempt_path_bypasses_rate_limit() -> None:
+    async def run() -> None:
+        async def ok_upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        upstream = await asyncio.start_server(ok_upstream, "127.0.0.1", 0)
+        upstream_port = int(upstream.sockets[0].getsockname()[1])
+
+        try:
+            clock = FakeClock()
+            limiter = RateLimiterRegistry(refill_rate=1.0, capacity=1, clock=clock)
+            async with RateLimitingProxyServer(
+                "127.0.0.1",
+                upstream_port,
+                port=0,
+                idle_ttl=0,
+                exempt_paths=["/health"],
+                limiter=limiter,
+            ) as proxy:
+                health_req = b"GET /health?probe=1 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                api_req = b"GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n"
+
+                s1, h1, _ = await _send_raw_http(proxy.listen_port, health_req)
+                s2, _, _ = await _send_raw_http(proxy.listen_port, health_req)
+                assert s1 == 200 and s2 == 200
+                assert "x-ratelimit-limit" not in h1
+                assert limiter.active_clients == 0
+
+                assert (await _send_raw_http(proxy.listen_port, api_req))[0] == 200
+                assert (await _send_raw_http(proxy.listen_port, api_req))[0] == 429
+                assert (await _send_raw_http(proxy.listen_port, health_req))[0] == 200
+        finally:
+            upstream.close()
+            await upstream.wait_closed()
+
+    asyncio.run(run())

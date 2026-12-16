@@ -33,10 +33,10 @@ Forward port `8080` to a local backend on `127.0.0.1:9000` with a burst capacity
 token-bucket-proxy --upstream 127.0.0.1:9000 --port 8080 --rate 2 --burst 5
 ```
 
-You can also invoke it directly via module mode:
+You can also invoke it directly via module mode, exempting health probes and capping request body sizes:
 
 ```bash
-python -m token_bucket_proxy --upstream http://127.0.0.1:9000 --rate 10 --burst 20 --idle-ttl 300
+python -m token_bucket_proxy --upstream http://127.0.0.1:9000 --rate 10 --burst 20 --max-body-bytes 1048576 --exempt-path /health
 ```
 
 Testing rate-limit enforcement from another terminal:
@@ -61,7 +61,8 @@ Accepting an injectable monotonic `clock` means background refill threads are un
 
 ### HTTP/1.1 Framing & Streaming (`src/token_bucket_proxy/proxy.py`)
 
-- **Header limits**: request heads are capped at `64 KiB` (`431 Request Header Fields Too Large` when exceeded).
+- **Header and body limits**: request heads are capped at `64 KiB` (`431`) and `Content-Length` bodies are capped via `--max-body-bytes` (`413 Payload Too Large`, default `1 MiB`) before allocating buffers.
+- **Exempt paths**: repeatable `--exempt-path` flags bypass bucket consumption for health checks (`/health`) cleanly.
 - **Connection management**: upstream connections are opened with `Connection: close`, hop-by-hop headers are stripped, and upstream response headers have `X-RateLimit-*` values injected before response body chunks stream directly back to the client.
 - **Resilience**: unreachable or timed-out upstreams return a structured `502 Bad Gateway` JSON response rather than dropping sockets silently.
 

@@ -135,7 +135,10 @@ def _resolve_client_key(
     return "unknown"
 
 
-def _rewrite_response_head(raw_head: bytes, decision: Decision) -> bytes:
+DEFAULT_MAX_BODY_BYTES = 1024 * 1024
+
+
+def _rewrite_response_head(raw_head: bytes, decision: Decision | None) -> bytes:
     """Inject rate-limit headers into upstream response head before forwarding."""
     header_text = raw_head.decode("latin-1")
     lines = header_text.split("\r\n")
@@ -145,8 +148,9 @@ def _rewrite_response_head(raw_head: bytes, decision: Decision) -> bytes:
         for line in lines[1:]
         if line and line.split(":", 1)[0].strip().lower() not in MANAGED_RESPONSE_HEADERS
     ]
-    for key, val in decision.headers().items():
-        kept_headers.append(f"{key}: {val}")
+    if decision is not None:
+        for key, val in decision.headers().items():
+            kept_headers.append(f"{key}: {val}")
     kept_headers.append("Connection: close")
     return ("\r\n".join([status_line, *kept_headers]) + "\r\n\r\n").encode("latin-1")
 
@@ -166,8 +170,12 @@ class RateLimitingProxyServer:
         trust_forwarded_for: bool = False,
         idle_ttl: float = 300.0,
         upstream_timeout: float = 10.0,
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        exempt_paths: Sequence[str] = (),
         limiter: RateLimiterRegistry | None = None,
     ) -> None:
+        if max_body_bytes <= 0:
+            raise ValueError("max_body_bytes must be a positive integer")
         self.upstream_host = upstream_host
         self.upstream_port = upstream_port
         self.host = host
@@ -175,6 +183,8 @@ class RateLimitingProxyServer:
         self.trust_forwarded_for = trust_forwarded_for
         self.idle_ttl = idle_ttl
         self.upstream_timeout = upstream_timeout
+        self.max_body_bytes = int(max_body_bytes)
+        self.exempt_paths = frozenset(p.strip() for p in exempt_paths if p.strip())
         self.limiter = limiter or RateLimiterRegistry(refill_rate, burst_capacity)
         self.stats = ProxyStats()
         self._server: asyncio.Server | None = None
@@ -297,6 +307,19 @@ class RateLimitingProxyServer:
                 )
                 return
 
+            if content_length > self.max_body_bytes:
+                await self._send_and_drain(
+                    writer,
+                    _build_json_response(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {
+                            "error": "request_body_too_large",
+                            "max_body_bytes": self.max_body_bytes,
+                        },
+                    ),
+                )
+                return
+
             body = b""
             if content_length > 0:
                 try:
@@ -316,23 +339,26 @@ class RateLimitingProxyServer:
 
             self.stats.total_requests += 1
             client_key = _resolve_client_key(peername, headers, self.trust_forwarded_for)
-            decision = self.limiter.check(client_key)
+            target_path = target.split("?", 1)[0]
+            decision: Decision | None = None
 
-            if not decision.allowed:
-                self.stats.rejected_requests += 1
-                await self._send_and_drain(
-                    writer,
-                    _build_json_response(
-                        HTTPStatus.TOO_MANY_REQUESTS,
-                        {
-                            "error": "rate_limit_exceeded",
-                            "client": client_key,
-                            "retry_after": round(decision.retry_after, 3),
-                        },
-                        extra_headers=decision.headers(),
-                    ),
-                )
-                return
+            if target_path not in self.exempt_paths:
+                decision = self.limiter.check(client_key)
+                if not decision.allowed:
+                    self.stats.rejected_requests += 1
+                    await self._send_and_drain(
+                        writer,
+                        _build_json_response(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            {
+                                "error": "rate_limit_exceeded",
+                                "client": client_key,
+                                "retry_after": round(decision.retry_after, 3),
+                            },
+                            extra_headers=decision.headers(),
+                        ),
+                    )
+                    return
 
             self.stats.allowed_requests += 1
             await self._forward_upstream(
@@ -362,7 +388,7 @@ class RateLimitingProxyServer:
         headers: list[tuple[str, str]],
         body: bytes,
         client_key: str,
-        decision: Decision,
+        decision: Decision | None,
     ) -> None:
         upstream_reader: asyncio.StreamReader | None = None
         upstream_writer: asyncio.StreamWriter | None = None
@@ -416,7 +442,7 @@ class RateLimitingProxyServer:
                 _build_json_response(
                     HTTPStatus.BAD_GATEWAY,
                     {"error": "upstream_unavailable"},
-                    extra_headers=decision.headers(),
+                    extra_headers=decision.headers() if decision is not None else None,
                 ),
             )
         finally:
@@ -484,6 +510,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=10.0,
         help="Upstream and socket read timeout in seconds (default: 10.0).",
     )
+    parser.add_argument(
+        "--max-body-bytes",
+        type=int,
+        default=DEFAULT_MAX_BODY_BYTES,
+        help="Maximum Content-Length request body size in bytes (default: 1048576).",
+    )
+    parser.add_argument(
+        "--exempt-path",
+        action="append",
+        default=[],
+        help="Request path exempt from rate-limiting (repeatable, e.g. /health).",
+    )
     return parser
 
 
@@ -504,6 +542,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             trust_forwarded_for=args.trust_forwarded_for,
             idle_ttl=args.idle_ttl,
             upstream_timeout=args.timeout,
+            max_body_bytes=args.max_body_bytes,
+            exempt_paths=args.exempt_path,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
