@@ -1,5 +1,3 @@
-"""Unit and offline loopback integration tests for token-bucket-http-proxy."""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +16,6 @@ from token_bucket_proxy.proxy import main
 
 
 class FakeClock:
-    """Deterministic monotonic clock for testing token refill without sleeps."""
-
     def __init__(self, initial: float = 100.0) -> None:
         self.now = initial
 

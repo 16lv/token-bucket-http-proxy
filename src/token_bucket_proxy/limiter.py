@@ -1,5 +1,3 @@
-"""Token-bucket rate limiter primitives with deterministic clock injection."""
-
 from __future__ import annotations
 
 import math
@@ -10,8 +8,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class Decision:
-    """Result of checking a single request against a token bucket."""
-
     allowed: bool
     limit: int
     remaining: int
@@ -19,7 +15,6 @@ class Decision:
     reset_after: float
 
     def headers(self) -> dict[str, str]:
-        """Return standard HTTP rate-limit headers describing this decision."""
         reset_seconds = max(0, math.ceil(self.reset_after))
         result = {
             "X-RateLimit-Limit": str(self.limit),
@@ -32,8 +27,6 @@ class Decision:
 
 
 class TokenBucket:
-    """Single-client token bucket allowing smooth bursts capped at capacity."""
-
     def __init__(
         self,
         refill_rate: float,
@@ -60,12 +53,10 @@ class TokenBucket:
         self._last_refill = now
 
     def available_tokens(self) -> float:
-        """Return current fractional token count after refilling to now."""
         self._refill(self._clock())
         return self._tokens
 
     def consume(self, cost: float = 1.0) -> Decision:
-        """Attempt to spend tokens; never blocks and reports exact wait time when empty."""
         if not math.isfinite(cost) or cost <= 0 or cost > self.capacity:
             raise ValueError(f"cost must be between 0 and {self.capacity}")
 
@@ -97,8 +88,6 @@ class TokenBucket:
 
 
 class RateLimiterRegistry:
-    """Tracks independent token buckets per client key with idle expiry."""
-
     def __init__(
         self,
         refill_rate: float,
@@ -118,7 +107,6 @@ class RateLimiterRegistry:
         self._last_seen: dict[str, float] = {}
 
     def check(self, client_key: str, cost: float = 1.0) -> Decision:
-        """Evaluate a request for client_key against its dedicated bucket."""
         key = client_key.strip() or "unknown"
         now = self._clock()
         bucket = self._buckets.get(key)
@@ -129,7 +117,6 @@ class RateLimiterRegistry:
         return bucket.consume(cost=cost)
 
     def prune_idle(self, max_idle_seconds: float) -> int:
-        """Evict buckets untouched for longer than max_idle_seconds."""
         if max_idle_seconds <= 0:
             raise ValueError("max_idle_seconds must be positive")
         now = self._clock()
@@ -145,5 +132,4 @@ class RateLimiterRegistry:
 
     @property
     def active_clients(self) -> int:
-        """Return the number of client buckets currently held in memory."""
         return len(self._buckets)

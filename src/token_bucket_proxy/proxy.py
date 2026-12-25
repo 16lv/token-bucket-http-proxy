@@ -1,5 +1,3 @@
-"""Asyncio HTTP/1.1 reverse proxy with per-client token-bucket enforcement."""
-
 from __future__ import annotations
 
 import argparse
@@ -42,8 +40,6 @@ MANAGED_RESPONSE_HEADERS = frozenset(
 
 @dataclass(slots=True)
 class ProxyStats:
-    """Runtime counters exposed for monitoring and test assertions."""
-
     total_requests: int = 0
     allowed_requests: int = 0
     rejected_requests: int = 0
@@ -51,7 +47,6 @@ class ProxyStats:
 
 
 def parse_upstream(raw: str) -> tuple[str, int]:
-    """Parse 'host:port' or 'http://host:port' into (host, port)."""
     value = raw.strip()
     if not value:
         raise ValueError("upstream address cannot be empty")
@@ -139,7 +134,6 @@ DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 
 
 def _rewrite_response_head(raw_head: bytes, decision: Decision | None) -> bytes:
-    """Inject rate-limit headers into upstream response head before forwarding."""
     header_text = raw_head.decode("latin-1")
     lines = header_text.split("\r\n")
     status_line = lines[0]
@@ -156,8 +150,6 @@ def _rewrite_response_head(raw_head: bytes, decision: Decision | None) -> bytes:
 
 
 class RateLimitingProxyServer:
-    """Asyncio TCP server applying token-bucket rate limits before proxying HTTP/1.1."""
-
     def __init__(
         self,
         upstream_host: str,
@@ -520,13 +512,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--exempt-path",
         action="append",
         default=[],
-        help="Request path exempt from rate-limiting (repeatable, e.g. /health).",
+        help="Request path exempt from rate-limiting (can be passed more than once, e.g. /health).",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point returning process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
